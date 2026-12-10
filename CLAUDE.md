@@ -12,7 +12,7 @@ See [README.md](README.md) for what this repo is, the phase table, command surfa
 2. `pytestCheckHook` — full unit test suite under `python/tests/unit/`
 3. `mypy --strict --config-file pyproject.toml src/bootstrap tests`
 
-A green `nix build .#default` means strict types, passing tests, and a working wheel. The two e2e packages (`e2e-sandbox`, `e2e-privileged` — one per bootstrap tier) are CI-only — each boots real qemu VMs with internet via `__noChroot` + the CI client's `sandbox = relaxed`, and each needs the fixtures `bootstrap-e2e-stage <tier>` writes on the daemon host, so building them locally fails by design; push and let the Jenkins `bootstrap/main` job run them (both tiers in parallel). A green `nix flake check` additionally runs `nixfmt`, `ruff format`, `ruff check`, and the same `mypy --strict` over a pre-commit harness — use it before committing. **Never declare a change complete based on `nix eval`** — Nix's lazy evaluation means a successful eval doesn't mean the package builds, the tests pass, or the types check. The dotfiles repo's CLAUDE.md `Validation-First Mindset` rule applies here too.
+A green `nix build .#default` means strict types, passing tests, and a working wheel. The two e2e packages (`e2e-sandbox`, `e2e-privileged` — one per bootstrap tier) are CI-only — each boots real qemu VMs with internet via `__noChroot` + the CI client's `sandbox = relaxed`, and each needs the fixtures `bootstrap-e2e-stage <tier>` writes on the daemon host, so building them locally fails by design; push and let the `bootstrap-e2e` job run them (both tiers in parallel). A green `nix flake check` additionally runs `nixfmt`, `ruff format`, `ruff check`, and the same `mypy --strict` over a pre-commit harness — use it before committing. **Never declare a change complete based on `nix eval`** — Nix's lazy evaluation means a successful eval doesn't mean the package builds, the tests pass, or the types check. The dotfiles repo's CLAUDE.md `Validation-First Mindset` rule applies here too.
 
 See [README.md §Development](README.md#development) for the dev-loop command list.
 
@@ -29,7 +29,7 @@ See [README.md §Development](README.md#development) for the dev-loop command li
 ```
 python/src/bootstrap/phases/
 ├── common/   — OS-agnostic phases (prereqs, ssh, register)
-├── darwin/   — Homebrew, 1Password GUI, keychain, darwin-rebuild, TCC pane open
+├── darwin/   — Homebrew, 1Password GUI, keychain, darwin-rebuild, setup-gates hand-off
 ├── linux/    — HM-standalone Linux
 ├── nixos/    — NixOS native
 └── windows/  — empty placeholder for the Windows migration
@@ -47,10 +47,10 @@ There is no ABC.
 
 The boundary between `bootstrap/lib/` and `bootstrap/phases/` is **strict**:
 
-- `lib/` has zero platform-specific code paths. `git_ops`, `sops_ops`, `age_ops`, `op`, `gh`, `registry_toml`, `sops_yaml`, `secrets`, `sh`, `log`, `paths`, `runtime`, `errors`, `symlinks`, `tcc` — none of them branch on `Platform`.
+- `lib/` has zero platform-specific code paths. `git_ops`, `sops_ops`, `age_ops`, `op`, `gh`, `registry_toml`, `sops_yaml`, `secrets`, `sh`, `log`, `paths`, `runtime`, `errors`, `symlinks`, `interact` — none of them branch on `Platform`.
 - **One explicit carve-out:** `lib/host_info.py` does branch on `Platform` (`detect_hostname` picks `scutil --get LocalHostName` on Darwin vs `hostname -s` on Linux; `rename_darwin` is Darwin-only). Hostname detection and OS-level renaming are inherently platform-specific — there's no OS-neutral primitive that would let us move them into `phases/<os>/` without forcing `phases/common/register.py` to cross-import from `phases/darwin/`, which would violate the stronger boundary below. `host_info` stays in `lib/`; every OTHER `lib/` module must remain `Platform`-free.
 - `phases/<os>/*.py` is where OS-specific logic lives. `ssh-add --apple-use-keychain` lives in `phases/darwin/keychain.py`, NOT in `lib/ssh_ops.py`. `lib/ssh_ops.py` only has primitives (`keygen`, `merge_config_stanza`, `update_known_hosts`).
-- **`phases/common/*.py` must not import from `phases/<os>/*.py`**. That cross-import is a harder architectural violation than the `lib/`-no-`Platform` rule — `phases/common/` is by definition the OS-agnostic subset, and a common phase reaching into a Darwin-specific phase module couples the two in ways that break the Windows migration plan.
+- **`phases/common/*.py` must not import from `phases/<os>/*.py`**. That cross-import is a harder architectural violation than the `lib/`-no-`Platform` rule — `phases/common/` is by definition the OS-agnostic subset, and a common phase reaching into a Darwin-specific phase module couples the two in ways that break the Windows migration plan. What a common phase needs from the platform, the orchestrator's dispatch passes in: `ssh.run(ctx, open_url=…)` takes the action that opens a URL in a browser, and the darwin branch supplies `open`.
 
 This ruleset exists primarily for the **Windows migration**: when Windows phases get added, they reuse `lib/git_ops`, `lib/sops_ops`, `lib/registry_toml`, etc. unchanged, while their OS-specific work happens via `lib/sh.run_powershell` calls inside `phases/windows/*.py`. If you put platform branches into any `lib/` module other than `host_info`, that future migration breaks.
 

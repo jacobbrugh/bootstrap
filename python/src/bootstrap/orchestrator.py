@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import os
 
-from bootstrap.lib import git_ops, log, registry_toml, secrets, sops_yaml
+from bootstrap.lib import git_ops, log, registry_toml, secrets, sh, sops_yaml
 from bootstrap.lib.errors import BootstrapError, ShellError
 from bootstrap.lib.paths import DOTFILES_REGISTRY_REL, DOTFILES_SOPS_YAML_REL
 from bootstrap.lib.runtime import Context
@@ -141,9 +141,16 @@ async def _refresh_canonical_clone(ctx: Context) -> bool:
     return True
 
 
+async def _darwin_open_url(url: str) -> None:
+    await sh.run(["open", url], check=False, destructive=True)
+
+
 async def _run_ssh_inner(ctx: Context) -> None:
     with log.phase("ssh"):
-        await common_ssh.run(ctx)
+        if ctx.platform is Platform.DARWIN:
+            await common_ssh.run(ctx, open_url=_darwin_open_url)
+        else:
+            await common_ssh.run(ctx)
     if ctx.platform is Platform.DARWIN:
         with log.phase("keychain"):
             await darwin_keychain.run(ctx)

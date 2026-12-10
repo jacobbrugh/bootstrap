@@ -42,7 +42,7 @@ from bootstrap.lib import (
     sops_yaml,
     symlinks,
 )
-from bootstrap.lib.errors import BootstrapError, ShellError
+from bootstrap.lib.errors import BootstrapError, GitHubTokenRefused, ShellError
 from bootstrap.lib.paths import (
     DOTFILES_GIT_REMOTE_HTTPS,
     DOTFILES_GIT_REMOTE_OVERRIDE,
@@ -155,9 +155,15 @@ async def is_registered(ctx: Context, sops_doc: CommentedMap, tags: Iterable[str
 async def _commit_identity(ctx: Context) -> gh.GitIdentity:
     """Privileged commits are authored by the privileged account, sandbox by the bot."""
     assert ctx.github_token is not None
-    if ctx.is_privileged:
+    if not ctx.is_privileged:
+        return await gh.get_git_identity(ctx.github_token)
+    try:
         return await gh.get_git_identity(await secrets.privileged_github_token(ctx))
-    return await gh.get_git_identity(ctx.github_token)
+    except GitHubTokenRefused:
+        # The ssh phase got this host's key onto the account by hand, so the
+        # push works; only the author's name and id still have to come from
+        # somewhere, and the account's public profile has both.
+        return await gh.get_user_identity(ctx.github_token, gh.PRIVILEGED_LOGIN)
 
 
 async def run(ctx: Context) -> None:

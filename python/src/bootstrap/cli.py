@@ -331,7 +331,7 @@ def _cmd_post(
     hostname: Hostname = None,
     verbose: Verbose = False,
 ) -> None:
-    """Auto-open System Settings panes for manual TCC gates (Darwin)."""
+    """Finish up: shred the staged age key (NixOS); run the host's setup gates (Darwin)."""
     _run_phase(
         dry_run=dry_run,
         hostname=hostname,

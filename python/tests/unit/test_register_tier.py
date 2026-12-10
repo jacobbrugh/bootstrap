@@ -15,7 +15,7 @@ from bootstrap.lib.paths import DOTFILES_GIT_REMOTE_HTTPS, DOTFILES_GIT_REMOTE_S
 from bootstrap.lib.runtime import Context, Tier
 from bootstrap.phases.common import register
 from bootstrap.platform import Platform
-from tests.unit.conftest import ShRecorder
+from tests.unit.conftest import Outcome, ShRecorder
 
 
 def _ctx(tmp_path: Path, tier: Tier | None) -> Context:
@@ -87,6 +87,28 @@ def test_commit_author_by_tier(
     assert env is not None and env["GITHUB_TOKEN"] == "github_pat_priv"
 
     asyncio.run(register._commit_identity(_ctx(tmp_path, Tier.SANDBOX)))
+    env = sh_recorder.calls[-1].env
+    assert env is not None and env["GITHUB_TOKEN"] == "ghp_bot"
+
+
+def test_commit_author_when_the_privileged_token_is_refused(
+    sh_recorder: ShRecorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    async def fake_priv_token(_ctx: Context) -> str:
+        return "github_pat_expired"
+
+    monkeypatch.setattr(secrets, "privileged_github_token", fake_priv_token)
+    sh_recorder.scripted[("gh", "api", "user")] = [
+        Outcome(returncode=1, stderr="gh: Bad credentials (HTTP 401)\n")
+    ]
+    sh_recorder.answers[("gh", "api", "users/jacobbrugh")] = json.dumps(
+        {"login": "jacobbrugh", "id": 42, "name": None, "email": None}
+    )
+
+    identity = asyncio.run(register._commit_identity(_ctx(tmp_path, Tier.PRIVILEGED)))
+
+    assert identity.login == "jacobbrugh"
+    assert identity.email == "42+jacobbrugh@users.noreply.github.com"
     env = sh_recorder.calls[-1].env
     assert env is not None and env["GITHUB_TOKEN"] == "ghp_bot"
 

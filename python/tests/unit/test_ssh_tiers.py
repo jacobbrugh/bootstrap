@@ -10,16 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from pathlib import Path
 
 import pytest
 
-from bootstrap.lib import flake_splice
-from bootstrap.lib.errors import BootstrapError
+from bootstrap.lib import flake_splice, interact
+from bootstrap.lib.errors import BootstrapError, GitHubTokenRefused, ShellError
 from bootstrap.lib.runtime import Context, Tier
 from bootstrap.phases.common import ssh
 from bootstrap.platform import Platform
-from tests.unit.conftest import ShRecorder
+from tests.unit.conftest import Outcome, ShRecorder
 
 BOT_TOKEN = "ghp_bot_token_value"
 PRIV_TOKEN = "github_pat_privileged_value"
@@ -192,3 +193,135 @@ def test_dry_run_uploads_nothing(
     asyncio.run(ssh.run(ctx))
 
     assert sh_recorder.calls == []
+
+
+_SSH_PROBE = ("ssh", "-T", "-o", "BatchMode=yes", "git@github.com")
+_REFUSED = Outcome(
+    returncode=1, stdout='{"message":"Bad credentials"}', stderr="gh: Bad credentials (HTTP 401)\n"
+)
+_DENIED = Outcome(returncode=255, stderr="git@github.com: Permission denied (publickey).\n")
+_GREETED = Outcome(
+    returncode=1,
+    stderr=(
+        "Hi jacobbrugh! You've successfully authenticated, "
+        "but GitHub does not provide shell access.\n"
+    ),
+)
+
+
+def _refuse_token(
+    rec: ShRecorder, monkeypatch: pytest.MonkeyPatch, probes: list[Outcome]
+) -> tuple[list[str], list[float]]:
+    """A decryptable token GitHub answers with 401, and a scripted `ssh -T`."""
+    rec.answers[("sops", "-d")] = PRIV_TOKEN + "\n"
+    rec.scripted[("gh", "api", "user")] = [_REFUSED]
+    rec.scripted[_SSH_PROBE] = probes
+    opened: list[str] = []
+    sleeps: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(interact, "_sleep", fake_sleep)
+    return opened, sleeps
+
+
+def test_a_refused_token_becomes_a_guided_key_upload(
+    sh_recorder: ShRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    caplog.set_level(logging.INFO)
+    _stage_ssh_dir(monkeypatch, tmp_path)
+    _stage_flake_source(monkeypatch, tmp_path)
+    opened, sleeps = _refuse_token(sh_recorder, monkeypatch, [_DENIED, _DENIED, _DENIED, _GREETED])
+
+    async def open_url(url: str) -> None:
+        opened.append(url)
+
+    asyncio.run(ssh.run(_ctx(tmp_path, Tier.PRIVILEGED), open_url=open_url))
+
+    messages = [record.getMessage() for record in caplog.records]
+    # The human gets the key text, the page to paste it into, and one wait.
+    assert "ssh-ed25519 AAAAtest rtr9-bootstrap" in messages
+    assert opened == ["https://github.com/settings/ssh/new"]
+    assert sum("waiting for: this host's SSH key is on the jacobbrugh" in m for m in messages) == 1
+    assert any("https://github.com/settings/ssh/new" in m for m in messages)
+    assert "✓ this host's SSH key is on the jacobbrugh GitHub account" in messages[-1]
+    assert len(sleeps) == 2
+    # The refused token is used for nothing further.
+    assert sh_recorder.with_prefix("gh", "ssh-key") == []
+    assert sh_recorder.with_prefix("gh", "api", "/user/keys") == []
+    assert [c.argv for c in sh_recorder.with_prefix("ssh")] == [_SSH_PROBE] * 4
+
+
+def test_a_refused_token_with_the_key_already_on_the_account_does_not_prompt(
+    sh_recorder: ShRecorder,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    caplog.set_level(logging.INFO)
+    _stage_ssh_dir(monkeypatch, tmp_path)
+    _stage_flake_source(monkeypatch, tmp_path)
+    opened, sleeps = _refuse_token(sh_recorder, monkeypatch, [_GREETED])
+
+    async def open_url(url: str) -> None:
+        opened.append(url)
+
+    asyncio.run(ssh.run(_ctx(tmp_path, Tier.PRIVILEGED), open_url=open_url))
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert opened == []
+    assert sleeps == []
+    assert not any("waiting for:" in m for m in messages)
+    assert "✓ this host's SSH key is on the jacobbrugh GitHub account" in messages[-1]
+
+
+def test_a_refused_token_without_an_opener_fails_the_phase(
+    sh_recorder: ShRecorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A platform that passes no opener has nobody at it to answer a prompt."""
+    _stage_ssh_dir(monkeypatch, tmp_path)
+    _stage_flake_source(monkeypatch, tmp_path)
+    _, sleeps = _refuse_token(sh_recorder, monkeypatch, [_DENIED])
+
+    with pytest.raises(GitHubTokenRefused):
+        asyncio.run(ssh.run(_ctx(tmp_path, Tier.PRIVILEGED)))
+
+    assert sleeps == []
+    assert sh_recorder.with_prefix("ssh", "-T") == []
+
+
+def test_another_account_greeting_is_not_the_privileged_one(
+    sh_recorder: ShRecorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stage_ssh_dir(monkeypatch, tmp_path)
+    _stage_flake_source(monkeypatch, tmp_path)
+    other = Outcome(returncode=1, stderr="Hi jacobbrugh-bot! You've successfully authenticated\n")
+    _, sleeps = _refuse_token(sh_recorder, monkeypatch, [other, other, _GREETED])
+
+    async def open_url(_url: str) -> None:
+        return None
+
+    asyncio.run(ssh.run(_ctx(tmp_path, Tier.PRIVILEGED), open_url=open_url))
+
+    assert len(sleeps) == 1
+
+
+def test_a_gh_failure_that_is_not_a_401_still_fails_the_phase(
+    sh_recorder: ShRecorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _stage_ssh_dir(monkeypatch, tmp_path)
+    _stage_flake_source(monkeypatch, tmp_path)
+    sh_recorder.answers[("sops", "-d")] = PRIV_TOKEN + "\n"
+    sh_recorder.scripted[("gh", "api", "user")] = [
+        Outcome(returncode=1, stderr="gh: Server Error (HTTP 502)\n")
+    ]
+
+    with pytest.raises(ShellError) as raised:
+        asyncio.run(ssh.run(_ctx(tmp_path, Tier.PRIVILEGED)))
+
+    assert not isinstance(raised.value, GitHubTokenRefused)
+    assert sh_recorder.with_prefix("ssh") == []

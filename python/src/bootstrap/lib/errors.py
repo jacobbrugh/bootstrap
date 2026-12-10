@@ -35,3 +35,7 @@ class WorkingTreeError(BootstrapError):
         super().__init__(f"{path}: {message}")
         self.path = path
         self.message = message
+
+
+class GitHubTokenRefused(ShellError):
+    """GitHub answered a `gh` call with HTTP 401: the token is expired, revoked or malformed."""

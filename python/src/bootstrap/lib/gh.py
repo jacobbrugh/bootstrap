@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bootstrap.lib import sh
-from bootstrap.lib.errors import BootstrapError
+from bootstrap.lib.errors import BootstrapError, GitHubTokenRefused, ShellError
 
 _log = logging.getLogger(__name__)
 
@@ -15,6 +15,9 @@ _log = logging.getLogger(__name__)
 #: phase checks `gh api user` against this before `gh ssh-key add`, so a token
 #: minted under any other account is refused rather than used.
 PRIVILEGED_LOGIN = "jacobbrugh"
+
+#: How `gh api` reports a refused token on stderr: `gh: Bad credentials (HTTP 401)`.
+_UNAUTHORIZED_MARKER = "(HTTP 401)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,13 +91,35 @@ async def ssh_key_add(
 
 
 async def get_git_identity(token: str) -> GitIdentity:
+    """Who the token belongs to; `GitHubTokenRefused` when GitHub answers 401."""
     result = await sh.run(
         ["gh", "api", "user"],
+        check=False,
         env=_env_with_token(token),
         destructive=False,
     )
+    if not result.ok():
+        error = GitHubTokenRefused if _UNAUTHORIZED_MARKER in result.stderr else ShellError
+        raise error(list(result.cmd), result.returncode, result.stderr)
+    return _identity_from(result.stdout)
+
+
+async def get_user_identity(token: str, login: str) -> GitIdentity:
+    """The public identity of `login`, read with any working token.
+
+    What a commit is authored as when the account's own token is refused.
+    """
+    result = await sh.run(
+        ["gh", "api", f"users/{login}"],
+        env=_env_with_token(token),
+        destructive=False,
+    )
+    return _identity_from(result.stdout)
+
+
+def _identity_from(stdout: str) -> GitIdentity:
     try:
-        data = json.loads(result.stdout)
+        data = json.loads(stdout)
     except json.JSONDecodeError as exc:
         raise BootstrapError(f"gh api user returned non-JSON: {exc}") from exc
     if not isinstance(data, dict):

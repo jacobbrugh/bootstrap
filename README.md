@@ -129,11 +129,11 @@ Phase order on Darwin:
 | # | Phase         | What it does                                                                |
 |---|---------------|-----------------------------------------------------------------------------|
 | 1 | `prereqs`     | Install Homebrew; create `~/.ssh`, `~/.config/sops/age`; resolve `/etc/{nix.conf,zshrc,bashrc}` conflicts. |
-| 2 | `secret-zero` | Make the bootstrap secrets reachable. On Darwin: install the 1Password GUI via cask and wait for CLI sign-in — the age key is later read straight into memory (never disk) and the PAT decrypted directly from the flake's `secrets.yaml`. On NixOS: clone the bootstrap flake, splice host hardware config, run `nixos-rebuild switch` against `bootstrap-secret-zero`, which sops-nix-materializes the PAT at `/run/secrets/bootstrap-github-token` from the age key staged at `/var/lib/bootstrap/age-key`. |
-| 3 | `ssh`         | Generate `~/.ssh/id_ed25519`; `Host github.com` with `StrictHostKeyChecking accept-new`; on a privileged host, upload the key to the `jacobbrugh` account with the privileged token (owner checked first); on Darwin, add to keychain via `/usr/bin/ssh-add --apple-use-keychain` and write `~/.ssh/config` stanza. |
+| 2 | `secret-zero` | Make the bootstrap secrets reachable. On Darwin: install the 1Password GUI via cask, then wait, naming each state and what to do for it, until the app exists, an account is signed in with "Integrate with 1Password CLI" on (`op account list` is non-empty), and the CLI is authorised (`op user get --me` succeeds); a state that already holds is one `✓` line — the age key is later read straight into memory (never disk) and the PAT decrypted directly from the flake's `secrets.yaml`. On NixOS: clone the bootstrap flake, splice host hardware config, run `nixos-rebuild switch` against `bootstrap-secret-zero`, which sops-nix-materializes the PAT at `/run/secrets/bootstrap-github-token` from the age key staged at `/var/lib/bootstrap/age-key`. |
+| 3 | `ssh`         | Generate `~/.ssh/id_ed25519`; `Host github.com` with `StrictHostKeyChecking accept-new`; on a privileged host, upload the key to the `jacobbrugh` account with the privileged token (owner checked first) — and when GitHub refuses that token with HTTP 401, print the public key, open `https://github.com/settings/ssh/new` (Darwin) and wait until `ssh -T git@github.com` greets `jacobbrugh`; on Darwin, add to keychain via `/usr/bin/ssh-add --apple-use-keychain` and write `~/.ssh/config` stanza. |
 | 4 | `register`    | Clone the canonical dotfiles repo (SSH for privileged, https + bot token for sandbox); verify the host is already in `host_registry.toml` (else error pointing at `nix run path:<repo>#add-host`); generate post-quantum age key if missing; add it to every `.sops.yaml` rule the tier's anchor is in; `sops updatekeys` + verify decrypt each file; harvest `/etc/nixos/{hardware-configuration,networking,boot}.nix` (overwriting a changed one — a re-flash renames the disk); commit + push; symlink the `/etc/nix-darwin` directory to the canonical repo. |
 | 5 | `switch`      | Run `darwin-rebuild switch` (or `nixos-rebuild` / `home-manager switch`).   |
-| 6 | `post`        | Auto-open System Settings panes for the irreducibly manual TCC gates (Accessibility, Input Monitoring, System Extensions). |
+| 6 | `post`        | On Darwin: hand the terminal to the host's own gate runner, `/run/current-system/sw/bin/setup-gates run`, which walks the post-switch human actions the host's configuration declares (permission grants, extension approvals, sign-ins); a host that installs no runner has none. On NixOS: shred the staged bootstrap age key. |
 
 Linux / NixOS / WSL get the same phase list with OS-appropriate
 implementations of `prereqs`, `secret-zero`, `switch`, and `post`.
@@ -153,11 +153,21 @@ its hostname, and the detected system hostname is used otherwise. All commands a
   decision tree can be exercised safely on a real machine.
 - `--verbose` / `-v` — DEBUG-level logging.
 
-The CLI is fully non-interactive: host shape (tags, sandbox, indexing)
+The CLI asks no questions: host shape (tags, sandbox, indexing)
 is read from the dotfiles `host_registry.toml` (index-range templates
 and per-host override sections are expanded the same way the dotfiles
 `lib/hosts/fromRegistry.nix` expands them). Add a host first with
 `nix run path:<dotfiles>#add-host` if it isn't already registered.
+
+What only a person can do is a guided wait (`lib/interact.py`): the step
+is named, its instructions are printed once, the state is polled with a
+reminder every 10 seconds, and the run continues by itself when the state
+holds. A state that already holds prints one `✓` line and no prompt, so
+every guided step is idempotent on a re-run. The guided waits are the
+three 1Password states of the Darwin `secret-zero` phase and the manual
+SSH-key upload the `ssh` phase falls back to when GitHub refuses the
+privileged token; Darwin's `post` hands off to the host's `setup-gates`
+runner for everything after the switch. `--dry-run` never waits.
 
 ## Architecture
 

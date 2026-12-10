@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from bootstrap.lib import age_ops, flake_splice, op, sh, sops_anchors
-from bootstrap.lib.errors import BootstrapError
+from bootstrap.lib.errors import BootstrapError, ShellError
 from bootstrap.lib.paths import BOOTSTRAP_AGE_KEY
 from bootstrap.lib.runtime import Context, Tier
 from bootstrap.platform import Platform
@@ -155,7 +155,15 @@ async def _load_darwin(ctx: Context) -> None:
         _log.info("bootstrap age key: file tier (%s)", key_file)
     else:
         _log.info("reading bootstrap age key from 1Password (%s)", op.BOOTSTRAP_KEY_ITEM)
-        ctx.bootstrap_age_key = await op.read(op.BOOTSTRAP_KEY_ITEM)
+        try:
+            ctx.bootstrap_age_key = await op.read(op.BOOTSTRAP_KEY_ITEM)
+        except ShellError as exc:
+            raise BootstrapError(
+                f"1Password could not read the bootstrap age key "
+                f"{op.BOOTSTRAP_KEY_ITEM}. The item must be in the Personal vault "
+                f"of the account 1Password is signed in to (`op account list` "
+                f"names it). op said: {exc.stderr.strip()}"
+            ) from exc
         _log.info("bootstrap age key: memory tier (never written to disk)")
 
     token_path = _token_path()

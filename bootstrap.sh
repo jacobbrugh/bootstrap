@@ -20,7 +20,7 @@ _source_nix_profile
 
 if ! command -v nix &>/dev/null; then
   _log "Nix not found — installing..."
-  curl --proto '=https' --tlsv1.2 -sSfL "$NIX_INSTALLER" | sh -s -- --daemon
+  curl --proto '=https' --tlsv1.2 -sSfL "$NIX_INSTALLER" | sh -s -- --daemon --yes
   _source_nix_profile
 fi
 
