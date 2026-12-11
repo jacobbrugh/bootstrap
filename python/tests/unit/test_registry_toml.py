@@ -198,3 +198,59 @@ def test_a_tang_host_without_an_address_is_refused() -> None:
 def test_dotfiles_dir_is_read_only_when_pinned() -> None:
     assert registry_toml.get_dotfiles_dir(_TAGGED, "pinned") == "/Users/jacob/elsewhere"
     assert registry_toml.get_dotfiles_dir(_TAGGED, "plain") is None
+
+
+_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest jacob@host"
+
+
+def test_ssh_public_key_absent_is_none(tmp_path: Path) -> None:
+    doc = _load(tmp_path)
+    assert registry_toml.get_ssh_public_key(doc, "mac1") is None
+
+
+def test_set_ssh_public_key_on_a_literal_host_keeps_the_rest(tmp_path: Path) -> None:
+    path = tmp_path / "host_registry.toml"
+    path.write_text(_FIXTURE)
+    doc = registry_toml.load(path)
+    registry_toml.set_ssh_public_key(doc, "mac1", _KEY)
+    registry_toml.save(doc, path)
+    text = path.read_text()
+    assert registry_toml.get_ssh_public_key(registry_toml.load(path), "mac1") == _KEY
+    assert text.replace(f'sshPublicKey = "{_KEY}"\n', "") == _FIXTURE
+    # Right after the section's last key, above the comment that introduces [nix].
+    assert f'system = "aarch64-darwin"\nsshPublicKey = "{_KEY}"\n\n# ── indexed' in text
+
+
+def test_set_ssh_public_key_replaces_in_place(tmp_path: Path) -> None:
+    doc = _load(tmp_path)
+    registry_toml.set_ssh_public_key(doc, "mac1", "ssh-ed25519 AAAAold")
+    registry_toml.set_ssh_public_key(doc, "mac1", _KEY)
+    text = tomlkit.dumps(doc)
+    assert text.count("sshPublicKey") == 1
+    assert registry_toml.get_ssh_public_key(doc, "mac1") == _KEY
+
+
+def test_set_ssh_public_key_on_an_indexed_host_with_an_override(tmp_path: Path) -> None:
+    doc = _load(tmp_path)
+    registry_toml.set_ssh_public_key(doc, "nix2", _KEY)
+    assert registry_toml.get_ssh_public_key(doc, "nix2") == _KEY
+    assert registry_toml.get_ssh_public_key(doc, "nix1") is None
+    assert registry_toml.get_tags(doc, "nix2") == ["infra"]
+
+
+def test_set_ssh_public_key_on_an_indexed_host_creates_its_override(tmp_path: Path) -> None:
+    path = tmp_path / "host_registry.toml"
+    path.write_text(_FIXTURE)
+    doc = registry_toml.load(path)
+    registry_toml.set_ssh_public_key(doc, "nix3", _KEY)
+    registry_toml.save(doc, path)
+    reloaded = registry_toml.load(path)
+    assert registry_toml.get_ssh_public_key(reloaded, "nix3") == _KEY
+    assert registry_toml.get_ssh_public_key(reloaded, "nix1") is None
+    assert path.read_text().startswith(_FIXTURE)
+
+
+def test_set_ssh_public_key_refuses_an_unknown_host(tmp_path: Path) -> None:
+    doc = _load(tmp_path)
+    with pytest.raises(BootstrapError, match="not in host_registry"):
+        registry_toml.set_ssh_public_key(doc, "nope", _KEY)

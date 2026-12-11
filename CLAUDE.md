@@ -109,6 +109,7 @@ The register phase's decision tree (`phases/common/register.py`):
 - host in registry, and the key on this disk decrypts every sops file of its tier and its host files are committed → skip (idempotent re-run); a key merely *named* in `.sops.yaml` proves nothing
 - host in registry, no local age key → auto-regenerate, replace any stale registered pubkey
 - host in registry, local age key present but not anchored → add its pubkey under `host_<hostname>`
+- a privileged run on a Mac whose entry does not hold the user's SSH public key (the one the ssh phase created) → write it as the entry's `sshPublicKey` in the same commit; dotfiles authorizes every recorded key on every host, so a server install never writes one
 
 Register modifications are wrapped in `git_ops.transactional_edit` so a failed `sops updatekeys` or `git push` rolls back to the entry HEAD.
 

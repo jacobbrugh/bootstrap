@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import tomlkit
+from tomlkit.items import Table
 from tomlkit.toml_document import TOMLDocument
 
 from bootstrap.lib import boot_config
@@ -128,6 +129,46 @@ def get_dotfiles_dir(doc: TOMLDocument, hostname: str) -> str | None:
     host = _expand_hosts(doc).get(hostname)
     value = host.get("dotfilesDir") if host is not None else None
     return str(value) if value is not None else None
+
+
+def get_ssh_public_key(doc: TOMLDocument, hostname: str) -> str | None:
+    """The host's recorded `sshPublicKey`, or None when its entry records none."""
+    host = _expand_hosts(doc).get(hostname)
+    value = host.get("sshPublicKey") if host is not None else None
+    return str(value) if value is not None else None
+
+
+def set_ssh_public_key(doc: TOMLDocument, hostname: str, key: str) -> None:
+    """Record ``key`` as the host's `sshPublicKey`, in the section that names it.
+
+    A literal host's own section takes the field. A host produced by an indexed
+    template takes it in its per-host override section, created after the last
+    section when there is none, so the template's other hosts are untouched.
+    Comments and ordering survive (tomlkit).
+    """
+    if not has_host(doc, hostname):
+        raise BootstrapError(f"host {hostname!r} is not in host_registry.toml")
+    section = doc.get(hostname)
+    if isinstance(section, Table):
+        _set_after_last_key(section, "sshPublicKey", key)
+        return
+    override = tomlkit.table()
+    override.add("sshPublicKey", key)
+    doc.add(hostname, override)
+
+
+def _set_after_last_key(table: Table, key: str, value: str) -> None:
+    """Set ``key``; a new one goes right after the table's last key.
+
+    tomlkit's ``add`` appends after the table's trailing comments, and in this
+    registry those comments introduce the next section, so the new line would
+    sit under the next host's heading.
+    """
+    keys = [k for k, _ in table.value.body if k is not None]
+    if key in table or not keys:
+        table[key] = value
+        return
+    table.value._insert_after(keys[-1], key, value)
 
 
 def tang_urls(doc: TOMLDocument) -> list[str]:

@@ -11,6 +11,11 @@ Tier decides two things here (lib/secrets.py decides the tier):
   ssh phase uploaded to the ``jacobbrugh`` account; a sandbox host, which has
   no key on any account, uses https with the bot token, which this phase hands
   to its own git processes (lib/git_ops.git_token_env);
+* the login key — a privileged run on a Mac records the user's SSH public key
+  (the one the ssh phase created) as the host's ``sshPublicKey`` in
+  ``host_registry.toml``, in the same commit, and every host authorizes every
+  recorded key. A server install records nothing, so a server's key never
+  opens the fleet;
 * the sops files — the host's anchor is added to **every** creation rule
   whose recipients include the tier's bootstrap anchor. That set is what a
   host of the tier decrypts at activation (secrets.yaml, gate-secrets,
@@ -51,6 +56,7 @@ from bootstrap.lib.paths import (
     DOTFILES_REGISTRY_REL,
     DOTFILES_SOPS_YAML_REL,
     SOPS_AGE_KEY_FILE,
+    SSH_KEY,
 )
 from bootstrap.lib.runtime import Context
 from bootstrap.platform import Platform
@@ -99,6 +105,28 @@ def tier_anchor(ctx: Context, tags: Iterable[str] = ()) -> str:
     return sops_anchors.PRIVILEGED_ANCHOR
 
 
+def _pending_login_key(ctx: Context, tags: Iterable[str]) -> str | None:
+    """The SSH public key this run still has to record in the registry, or None.
+
+    Only a privileged Mac records one, and only the key the ssh phase manages:
+    a host without that key file, or whose entry already holds it, has nothing
+    pending. The tier comes from the registry when the bootstrap key is gone,
+    as in tier_anchor.
+    """
+    if ctx.platform is not Platform.DARWIN:
+        return None
+    if tier_anchor(ctx, tags) != sops_anchors.PRIVILEGED_ANCHOR:
+        return None
+    pub = SSH_KEY.with_suffix(".pub")
+    if not pub.is_file():
+        return None
+    key = pub.read_text().strip()
+    registry = registry_toml.load(ctx.canonical_repo / DOTFILES_REGISTRY_REL)
+    if registry_toml.get_ssh_public_key(registry, ctx.hostname) == key:
+        return None
+    return key
+
+
 async def _host_key_decrypts(ctx: Context, rel_files: list[Path]) -> bool:
     """Whether the age key on this disk decrypts every one of the files."""
     if not SOPS_AGE_KEY_FILE.exists():
@@ -122,12 +150,16 @@ async def is_registered(ctx: Context, sops_doc: CommentedMap, tags: Iterable[str
     """register's post-condition, checked against the state the switch consumes.
 
     True iff the key at SOPS_AGE_KEY_FILE decrypts every sops file of this
-    host's tier as they stand in the canonical clone, and nothing bootstrap-flash
-    staged under /etc/nixos differs from what dotfiles carries for this host.
+    host's tier as they stand in the canonical clone, nothing bootstrap-flash
+    staged under /etc/nixos differs from what dotfiles carries for this host,
+    and a privileged Mac's login key is recorded in its registry entry.
     Needs neither the bootstrap key nor the network, so a completed host can
     answer it after post shredded everything else.
     """
     tags = list(tags)
+    if _pending_login_key(ctx, tags) is not None:
+        _log.info("host %s's login key is not recorded in host_registry.toml", ctx.hostname)
+        return False
     anchor = tier_anchor(ctx, tags)
     rules = sops_yaml.tier_rules_for_host(sops_doc, anchor, f"host_{ctx.hostname}")
     if rules is None:
@@ -253,7 +285,7 @@ async def run(ctx: Context) -> None:
             if existing_anchor is not None:
                 _log.info(
                     "host %s's key is anchored as %s but is not sealed into every tier "
-                    "file (or its host files changed) — repairing",
+                    "file, or its host files or login key changed — repairing",
                     hostname,
                     existing_anchor,
                 )
@@ -374,9 +406,23 @@ async def run(ctx: Context) -> None:
                         repo=ctx.canonical_repo,
                     )
 
-            to_commit = [*touched_sops, *harvested_paths]
+            login_key = _pending_login_key(ctx, tags)
+            key_paths: list[Path] = []
+            if login_key is not None:
+                if ctx.dry_run:
+                    _log.info("would record this host's login key in %s", DOTFILES_REGISTRY_REL)
+                else:
+                    registry = registry_toml.load(ctx.canonical_repo / DOTFILES_REGISTRY_REL)
+                    registry_toml.set_ssh_public_key(registry, hostname, login_key)
+                    registry_toml.save(registry, ctx.canonical_repo / DOTFILES_REGISTRY_REL)
+                    _log.info("recorded this host's login key in %s", DOTFILES_REGISTRY_REL)
+                    key_paths = [DOTFILES_REGISTRY_REL]
+
+            to_commit = [*touched_sops, *harvested_paths, *key_paths]
             if to_commit:
-                commit_msg = _format_commit_message(hostname, tags, touched_sops)
+                commit_msg = _format_commit_message(
+                    hostname, tags, touched_sops, login_key_recorded=bool(key_paths)
+                )
                 await git_ops.commit(
                     ctx.canonical_repo,
                     to_commit,
@@ -503,15 +549,19 @@ def _format_commit_message(
     hostname: str,
     tags: Iterable[str],
     touched_sops: Iterable[Path],
+    *,
+    login_key_recorded: bool = False,
 ) -> str:
     tag_list = ", ".join(sorted(tags)) or "(none)"
     rekeyed = ", ".join(p.as_posix() for p in touched_sops if p != DOTFILES_SOPS_YAML_REL)
+    key_line = "- login key: recorded\n" if login_key_recorded else ""
     return (
         f"bootstrap: harvest+rekey for {hostname}\n"
         f"\n"
         f"- tags: {tag_list}\n"
         f"- anchor: host_{hostname}\n"
         f"- re-keyed: {rekeyed}\n"
+        f"{key_line}"
         f"\n"
         f"Generated by bootstrap-register."
     )
