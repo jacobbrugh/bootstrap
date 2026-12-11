@@ -2,7 +2,10 @@
 set -euo pipefail
 
 BOOTSTRAP_FLAKE="${BOOTSTRAP_FLAKE:-github:jacobbrugh/bootstrap}"
-NIX_INSTALLER="https://nixos.org/nix/install"
+# The Nix the end-to-end VMs run (the flake's nixpkgs `nix`); the
+# nix-installer-pin check fails while the two differ.
+NIX_VERSION="2.31.4"
+NIX_INSTALLER="https://releases.nixos.org/nix/nix-${NIX_VERSION}/install"
 
 _log() { printf '\033[0;32m[INFO]\033[0m %s\n' "$*"; }
 

@@ -20,7 +20,7 @@ See [README.md §Development](README.md#development) for the dev-loop command li
 
 ### 1. `bootstrap.sh` is the only allowed pre-Nix shell
 
-`bootstrap.sh` (34 lines) installs Nix and exec's the flake app. That's it. It's the only bash in the repo, and it's bash because it has to run before Nix exists. **Every other piece of bootstrap logic lives in typed Python** under `python/src/bootstrap/`. Don't add new shell scripts. Don't widen `bootstrap.sh`.
+`bootstrap.sh` (34 lines) installs Nix and exec's the flake app. That's it. The Nix it installs is pinned (`NIX_VERSION`) to the version the end-to-end VMs run, this flake's nixpkgs `nix`; the `nix-installer-pin` check fails while they differ, so a nixpkgs bump that moves Nix also moves the pin. Nix 2.35 changed what `nix flake metadata` reports, which broke a Mac the tests had passed, because an unpinned installer had given it a newer Nix than the tests ran. It's the only bash in the repo, and it's bash because it has to run before Nix exists. **Every other piece of bootstrap logic lives in typed Python** under `python/src/bootstrap/`. Don't add new shell scripts. Don't widen `bootstrap.sh`.
 
 `bootstrap.ps1` and `BootstrapUtils.psm1` are the same exception for Windows: PowerShell because Nix can't run on the Windows host before WSL is installed. The Windows migration (not started) shrinks `bootstrap.ps1` to a minimal "install WSL + hand off" script and moves the rest into typed Python phases under `phases/windows/`. See `docs/windows-migration.md`.
 

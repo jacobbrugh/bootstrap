@@ -99,7 +99,10 @@ SOPS_AGE_KEY=$(op read op://Personal/bw2otnlpjhm434grbcbpb6dady/credential) sops
 ```
 
 For a fresh Mac that doesn't have Nix yet, the convenience wrapper
-installs Nix first, then exec's the flake app:
+installs Nix first, then exec's the flake app. It installs the Nix version
+the end-to-end VMs run (`NIX_VERSION` in `bootstrap.sh`; the
+`nix-installer-pin` check fails while the two differ), so a new machine runs
+the Nix the tests ran:
 
 ```sh
 curl -fsSL https://jacobbrugh.net/bootstrap.sh | bash -s -- <host>

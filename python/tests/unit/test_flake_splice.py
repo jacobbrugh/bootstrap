@@ -1,11 +1,36 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 
 import pytest
 
 from bootstrap.lib import flake_splice
 from bootstrap.lib.errors import BootstrapError
+from tests.unit.conftest import ShRecorder
+
+_PREFETCH = ("nix", "flake", "prefetch", "--json")
+
+
+def test_source_path_is_the_tree_prefetch_copied_into_the_store(
+    sh_recorder: ShRecorder,
+) -> None:
+    """The source comes from `nix flake prefetch`, which copies it. `nix flake
+    metadata` reports a path it has not copied anything to (Nix 2.35 on), so
+    reading a file under it fails on a fresh install."""
+    sh_recorder.answers[_PREFETCH] = json.dumps(
+        {"hash": "sha256-x", "storePath": "/nix/store/abc-source", "locked": {}}
+    )
+    src = asyncio.run(flake_splice.source_path("github:o/r"))
+    assert src == Path("/nix/store/abc-source")
+    assert sh_recorder.argvs() == [(*_PREFETCH, "github:o/r")]
+
+
+def test_source_path_without_a_store_path_is_an_error(sh_recorder: ShRecorder) -> None:
+    sh_recorder.answers[_PREFETCH] = json.dumps({"hash": "sha256-x"})
+    with pytest.raises(BootstrapError, match="returned no storePath"):
+        asyncio.run(flake_splice.source_path("github:o/r"))
 
 
 def _code(rendered: str) -> str:

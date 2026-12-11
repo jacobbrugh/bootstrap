@@ -58,14 +58,20 @@ def flake_ref() -> str:
 
 
 async def source_path(ref: str) -> Path:
-    """Resolve a flake reference to its source tree in the store."""
+    """Resolve a flake reference to its source tree, copied into the store.
+
+    `nix flake prefetch` copies the source and reports where it is. The
+    `path` that `nix flake metadata` reports cannot stand in for it: since
+    Nix 2.35 that is the store path the source would have, and nothing has
+    been copied there.
+    """
     result = await sh.run(
-        ["nix", "flake", "metadata", "--json", ref],
+        ["nix", "flake", "prefetch", "--json", ref],
         destructive=False,
     )
-    path = json.loads(result.stdout).get("path")
+    path = json.loads(result.stdout).get("storePath")
     if not isinstance(path, str):
-        raise BootstrapError(f"nix flake metadata for {ref!r} returned no path")
+        raise BootstrapError(f"nix flake prefetch for {ref!r} returned no storePath")
     return Path(path)
 
 
@@ -101,7 +107,7 @@ async def prepare_clone(*, flake_ref: str, clone: Path) -> None:
 
     A plain directory consumed as a `path:` flake — every file is part of
     the flake without git-tracking, splices included, and resolving the
-    source via `nix flake metadata` works for git, github, and the baked
+    source via `nix flake prefetch` works for git, github, and the baked
     store-path reference alike (the latter fully offline).
     """
     src = await source_path(flake_ref)

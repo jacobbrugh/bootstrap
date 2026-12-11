@@ -347,6 +347,30 @@
         in
         {
           bootstrap = mkBootstrap pkgs;
+          # bootstrap.sh installs a pinned Nix on a machine that has none (a
+          # Mac). The end-to-end VMs run this nixpkgs' default `nix`, so the
+          # pin has to be that version, or the tests exercise a different Nix
+          # than a new machine gets.
+          nix-installer-pin =
+            let
+              pinLines = builtins.filter (l: builtins.match ''NIX_VERSION="[^"]+"'' l != null) (
+                pkgs.lib.splitString "\n" (builtins.readFile ./bootstrap.sh)
+              );
+              pinned =
+                if pinLines == [ ] then
+                  "(none)"
+                else
+                  builtins.head (builtins.match ''NIX_VERSION="([^"]+)"'' (builtins.head pinLines));
+            in
+            pkgs.runCommand "nix-installer-pin" { } (
+              if pinned == pkgs.nix.version then
+                "touch $out"
+              else
+                ''
+                  echo "bootstrap.sh installs Nix ${pinned}, but the end-to-end VMs run ${pkgs.nix.version}; set NIX_VERSION in bootstrap.sh to ${pkgs.nix.version}" >&2
+                  exit 1
+                ''
+            );
           pre-commit = git-hooks.lib.${system}.run {
             src = ./.;
             hooks = {
